@@ -1,0 +1,494 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"flag"
+	"fmt"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type replaceTarget struct {
+	localPath string // non-empty for local-path replaces
+	modPath   string // non-empty for module-replacement replaces
+	version   string // version for module-replacement replaces
+}
+
+type modInfo struct {
+	modulePath  string
+	requires    map[string]string          // module path → version
+	replaces    map[string]replaceTarget   // module path → replacement
+	allowedTags map[string]bool            // extra tags from "// go-mod-annotate:tags" directive
+}
+
+type pkgInfo struct {
+	isMain  bool
+	imports []string
+}
+
+func parseGoMod(content string) modInfo {
+	info := modInfo{
+		requires:    make(map[string]string),
+		replaces:    make(map[string]replaceTarget),
+		allowedTags: make(map[string]bool),
+	}
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	var block string
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		// Directive comment: // go-mod-annotate:tags tag1 tag2 ...
+		if strings.HasPrefix(line, "// go-mod-annotate:tags") {
+			rest := strings.TrimSpace(line[len("// go-mod-annotate:tags"):])
+			for _, tag := range strings.FieldsFunc(rest, func(r rune) bool {
+				return r == ',' || r == ' ' || r == '\t'
+			}) {
+				info.allowedTags[tag] = true
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "//") {
+			continue
+		}
+		if line == ")" {
+			block = ""
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "module "):
+			info.modulePath = strings.TrimSpace(strings.TrimPrefix(line, "module "))
+		case line == "require (":
+			block = "require"
+		case line == "replace (":
+			block = "replace"
+		case strings.HasPrefix(line, "require "):
+			addRequire(strings.TrimPrefix(line, "require "), info.requires)
+		case strings.HasPrefix(line, "replace "):
+			addReplace(strings.TrimPrefix(line, "replace "), info.replaces)
+		case block == "require":
+			addRequire(line, info.requires)
+		case block == "replace":
+			addReplace(line, info.replaces)
+		}
+	}
+	return info
+}
+
+func addRequire(s string, requires map[string]string) {
+	fields := strings.Fields(s)
+	if len(fields) >= 2 {
+		requires[fields[0]] = fields[1]
+	}
+}
+
+func addReplace(s string, replaces map[string]replaceTarget) {
+	// "from [v] => to [v]"
+	parts := strings.SplitN(s, "=>", 2)
+	if len(parts) != 2 {
+		return
+	}
+	fromFields := strings.Fields(parts[0])
+	toFields := strings.Fields(parts[1])
+	if len(fromFields) == 0 || len(toFields) == 0 {
+		return
+	}
+	to := toFields[0]
+	if strings.HasPrefix(to, ".") || filepath.IsAbs(to) {
+		replaces[fromFields[0]] = replaceTarget{localPath: to}
+	} else {
+		ver := ""
+		if len(toFields) >= 2 {
+			ver = toFields[1]
+		}
+		replaces[fromFields[0]] = replaceTarget{modPath: to, version: ver}
+	}
+}
+
+func requirePaths(info modInfo) []string {
+	paths := make([]string, 0, len(info.requires))
+	for k := range info.requires {
+		paths = append(paths, k)
+	}
+	return paths
+}
+
+func findModuleForImport(importPath string, modulePaths []string) string {
+	best := ""
+	for _, mod := range modulePaths {
+		if importPath == mod || strings.HasPrefix(importPath, mod+"/") {
+			if len(mod) > len(best) {
+				best = mod
+			}
+		}
+	}
+	return best
+}
+
+// moduleToCache converts a module path to its module cache directory encoding:
+// each uppercase letter is escaped as !lowercase.
+func moduleToCache(modPath string) string {
+	var sb strings.Builder
+	for _, r := range modPath {
+		if r >= 'A' && r <= 'Z' {
+			sb.WriteByte('!')
+			sb.WriteRune(r + 32)
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// knownOSes and knownArchs are the standard GOOS/GOARCH build tag values.
+var knownOSes = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true,
+	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+	"js": true, "linux": true, "nacl": true, "netbsd": true,
+	"openbsd": true, "plan9": true, "solaris": true, "wasip1": true,
+	"windows": true, "zos": true,
+}
+
+var knownArchs = map[string]bool{
+	"386": true, "amd64": true, "arm": true, "arm64": true,
+	"loong64": true, "mips": true, "mipsle": true, "mips64": true,
+	"mips64le": true, "ppc64": true, "ppc64le": true, "riscv64": true,
+	"s390x": true, "sparc64": true, "wasm": true,
+}
+
+// makeTagChecker returns a function that returns true for known standard build
+// tags (GOOS, GOARCH, toolchain, go version) and any extra tags the caller
+// allows. Unknown custom tags return false, excluding files gated on them.
+func makeTagChecker(allowedTags map[string]bool) func(string) bool {
+	return func(tag string) bool {
+		if allowedTags[tag] {
+			return true
+		}
+		if knownOSes[tag] || knownArchs[tag] {
+			return true
+		}
+		switch tag {
+		case "cgo", "gc", "gccgo", "unix", "race":
+			return true
+		case "ignore":
+			return false
+		}
+		return strings.HasPrefix(tag, "go1.")
+	}
+}
+
+// fileIncluded returns false if the file's build constraints require a custom
+// (non-allowed) tag, meaning the file is excluded from normal builds.
+func fileIncluded(content []byte, tagOK func(string) bool) bool {
+	scanner := bufio.NewScanner(bytes.NewReader(content))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !strings.HasPrefix(line, "//") {
+			continue
+		}
+		if !constraint.IsGoBuild(line) && !constraint.IsPlusBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			continue
+		}
+		if !expr.Eval(tagOK) {
+			return false
+		}
+	}
+	return true
+}
+
+// findPackageDir returns the directory containing source for importPath,
+// checking replace directives, vendor/, and the module cache in order.
+func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths []string) string {
+	mod := findModuleForImport(importPath, modPaths)
+	if mod == "" {
+		return ""
+	}
+	rel := filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(importPath, mod), "/"))
+
+	gopath := os.Getenv("GOPATH")
+	if gopath == "" {
+		home, _ := os.UserHomeDir()
+		gopath = filepath.Join(home, "go")
+	}
+
+	// Replace directive takes priority.
+	if rt, ok := info.replaces[mod]; ok {
+		if rt.localPath != "" {
+			absLocal := rt.localPath
+			if !filepath.IsAbs(rt.localPath) {
+				absLocal = filepath.Join(moduleRoot, filepath.FromSlash(rt.localPath))
+			}
+			if rel == "" {
+				return absLocal
+			}
+			return filepath.Join(absLocal, rel)
+		}
+		// Module replacement: find in cache under the replacement module@version.
+		if rt.modPath != "" && rt.version != "" {
+			modCacheRoot := filepath.Join(gopath, "pkg", "mod", moduleToCache(rt.modPath)+"@"+rt.version)
+			pkgDir := modCacheRoot
+			if rel != "" {
+				pkgDir = filepath.Join(modCacheRoot, rel)
+			}
+			if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
+				return pkgDir
+			}
+		}
+		return ""
+	}
+
+	// Try vendor/.
+	vendorDir := filepath.Join(moduleRoot, "vendor", filepath.FromSlash(importPath))
+	if fi, err := os.Stat(vendorDir); err == nil && fi.IsDir() {
+		return vendorDir
+	}
+
+	// Try module cache.
+	version := info.requires[mod]
+	if version == "" {
+		return ""
+	}
+	modCacheRoot := filepath.Join(gopath, "pkg", "mod", moduleToCache(mod)+"@"+version)
+	pkgDir := modCacheRoot
+	if rel != "" {
+		pkgDir = filepath.Join(modCacheRoot, rel)
+	}
+	if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
+		return pkgDir
+	}
+	return ""
+}
+
+// parseDir parses all non-test .go files in a single directory, respecting
+// the given build tag checker.
+func parseDir(dir string, tagOK func(string) bool) pkgInfo {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return pkgInfo{}
+	}
+	var info pkgInfo
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if !fileIncluded(content, tagOK) {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, content, 0)
+		if err != nil {
+			continue
+		}
+		if f.Name.Name == "main" {
+			info.isMain = true
+		}
+		for _, imp := range f.Imports {
+			impPath := strings.Trim(imp.Path.Value, `"`)
+			if impPath != "C" {
+				info.imports = append(info.imports, impPath)
+			}
+		}
+	}
+	return info
+}
+
+// parsePackages walks the module root and returns a map of
+// importPath -> pkgInfo for all non-test packages in the current module.
+func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[string]pkgInfo, error) {
+	pkgs := make(map[string]pkgInfo)
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(moduleRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == "vendor" || name == "testdata" ||
+				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		if !fileIncluded(content, tagOK) {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, content, 0)
+		if err != nil {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		rel, _ := filepath.Rel(moduleRoot, dir)
+		rel = filepath.ToSlash(rel)
+		var importPath string
+		if rel == "." {
+			importPath = modulePath
+		} else {
+			importPath = modulePath + "/" + rel
+		}
+		pkg := pkgs[importPath]
+		if f.Name.Name == "main" {
+			pkg.isMain = true
+		}
+		for _, imp := range f.Imports {
+			impPath := strings.Trim(imp.Path.Value, `"`)
+			if impPath != "C" {
+				pkg.imports = append(pkg.imports, impPath)
+			}
+		}
+		pkgs[importPath] = pkg
+		return nil
+	})
+	return pkgs, err
+}
+
+// findUsedModules returns the set of module paths reachable from any main
+// package, following actual package imports through non-test source files.
+// External packages are looked up in replace dirs, vendor/, or the module cache.
+func findUsedModules(pkgs map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
+	modPaths := requirePaths(info)
+	usedMods := make(map[string]bool)
+	visitedPkgs := make(map[string]bool)
+	parsedDirs := make(map[string]pkgInfo)
+
+	var visit func(importPath string)
+	visit = func(importPath string) {
+		if visitedPkgs[importPath] {
+			return
+		}
+		visitedPkgs[importPath] = true
+
+		var pkg pkgInfo
+		if p, ok := pkgs[importPath]; ok {
+			pkg = p
+		} else {
+			// External package: mark its module used, then recurse into its source.
+			if mod := findModuleForImport(importPath, modPaths); mod != "" {
+				usedMods[mod] = true
+			}
+			dir := findPackageDir(importPath, info, moduleRoot, modPaths)
+			if dir == "" {
+				return
+			}
+			if p, ok := parsedDirs[dir]; ok {
+				pkg = p
+			} else {
+				pkg = parseDir(dir, tagOK)
+				parsedDirs[dir] = pkg
+			}
+		}
+
+		for _, imp := range pkg.imports {
+			visit(imp)
+		}
+	}
+
+	for importPath, pkg := range pkgs {
+		if pkg.isMain {
+			visit(importPath)
+		}
+	}
+	return usedMods
+}
+
+func annotateGoMod(content string, usedMods map[string]bool) string {
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	var sb strings.Builder
+	for scanner.Scan() {
+		sb.WriteString(annotateLine(scanner.Text(), usedMods))
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func annotateLine(line string, usedMods map[string]bool) string {
+	idx := strings.Index(line, "// indirect")
+	if idx < 0 {
+		return line
+	}
+	base := line[:idx+len("// indirect")]
+	fields := strings.Fields(strings.TrimSpace(line[:idx]))
+	if len(fields) == 0 {
+		return line
+	}
+	if !usedMods[fields[0]] {
+		return base + "; unused"
+	}
+	return base
+}
+
+func main() {
+	modFile := flag.String("f", "go.mod", "path to go.mod file (must be run from module root)")
+	flag.Parse()
+
+	content, err := os.ReadFile(*modFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", *modFile, err)
+		os.Exit(1)
+	}
+
+	info := parseGoMod(string(content))
+	if info.modulePath == "" {
+		fmt.Fprintln(os.Stderr, "could not determine module path from go.mod")
+		os.Exit(1)
+	}
+
+	tagOK := makeTagChecker(info.allowedTags)
+
+	moduleRoot, err := filepath.Abs(filepath.Dir(*modFile))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error resolving module root: %v\n", err)
+		os.Exit(1)
+	}
+
+	pkgs, err := parsePackages(moduleRoot, info.modulePath, tagOK)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error parsing packages: %v\n", err)
+		os.Exit(1)
+	}
+
+	hasMain := false
+	for _, pkg := range pkgs {
+		if pkg.isMain {
+			hasMain = true
+			break
+		}
+	}
+	if !hasMain {
+		fmt.Fprintln(os.Stderr, "no main packages found in current module")
+		os.Exit(1)
+	}
+
+	usedMods := findUsedModules(pkgs, info, moduleRoot, tagOK)
+
+	result := annotateGoMod(string(content), usedMods)
+
+	if err := os.WriteFile(*modFile, []byte(result), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "error writing %s: %v\n", *modFile, err)
+		os.Exit(1)
+	}
+}
