@@ -126,7 +126,7 @@ func requirePaths(info modInfo) []string {
 	return paths
 }
 
-func findModuleForImport(importPath string, modulePaths []string) string {
+func findModuleForImport(importPath string, modulePaths []string) (string, error) {
 	best := ""
 	for _, mod := range modulePaths {
 		if importPath == mod || strings.HasPrefix(importPath, mod+"/") {
@@ -135,7 +135,13 @@ func findModuleForImport(importPath string, modulePaths []string) string {
 			}
 		}
 	}
-	return best
+	if best != "" {
+		return best, nil
+	}
+	if !strings.Contains(importPath, ".") {
+		return "std", nil
+	}
+	return "", fmt.Errorf("module not found: %q", importPath)
 }
 
 // moduleToCache converts a module path to its module cache directory encoding:
@@ -203,24 +209,41 @@ func fileIncluded(content []byte, tagOK func(string) bool) bool {
 	return true
 }
 
-func findGoModCache() string {
-	out, err := exec.Command("go", "env", "GOMODCACHE").Output()
-	if err != nil {
-		log.Fatalf("Failed to get GOMODCACHE: %v", err)
-	}
-	return strings.TrimSpace(string(out))
+type goVars struct {
+	ROOT     string
+	MODCACHE string
 }
 
-var GOMODCACHE = findGoModCache()
+func findGoDirs() goVars {
+	out, err := exec.Command("go", "env", "GOROOT", "GOMODCACHE").Output()
+	if err != nil {
+		log.Fatalf("Failed to get go env: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		log.Fatalf("bad output from go env: %q", out)
+	}
+	return goVars{lines[0], lines[1]}
+}
+
+var GO = findGoDirs()
 
 // findPackageDir returns the directory containing source for importPath,
 // checking replace directives, vendor/, and the module cache in order.
-func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths []string) string {
-	mod := findModuleForImport(importPath, modPaths)
-	if mod == "" {
-		return ""
+func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths []string) (string, error) {
+	mod, err := findModuleForImport(importPath, modPaths)
+	if err != nil {
+		return "", err
 	}
 	rel := filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(importPath, mod), "/"))
+
+	if mod == "std" {
+		stdDir := filepath.Join(GO.ROOT, "src", importPath)
+		if fi, err := os.Stat(stdDir); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("package %q not found at %q", importPath, stdDir)
+		}
+		return stdDir, nil
+	}
 
 	// Replace directive takes priority.
 	if rt, ok := info.replaces[mod]; ok {
@@ -229,34 +252,35 @@ func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths
 			if !filepath.IsAbs(rt.localPath) {
 				absLocal = filepath.Join(moduleRoot, filepath.FromSlash(rt.localPath))
 			}
-			return filepath.Join(absLocal, rel)
+			return filepath.Join(absLocal, rel), nil
 		}
 		// Module replacement: find in cache under the replacement module@version.
 		if rt.modPath != "" && rt.version != "" {
-			pkgDir := filepath.Join(GOMODCACHE, moduleToCache(rt.modPath)+"@"+rt.version, rel)
-			if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
-				return pkgDir
+			pkgDir := filepath.Join(GO.MODCACHE, moduleToCache(rt.modPath)+"@"+rt.version, rel)
+			if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
+				return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 			}
+			return pkgDir, nil
 		}
-		return ""
+		panic("empty replace target")
 	}
 
 	// Try vendor/.
 	vendorDir := filepath.Join(moduleRoot, "vendor", filepath.FromSlash(importPath))
 	if fi, err := os.Stat(vendorDir); err == nil && fi.IsDir() {
-		return vendorDir
+		return vendorDir, nil
 	}
 
 	// Try module cache.
 	version := info.requires[mod]
 	if version == "" {
-		return ""
+		return "", fmt.Errorf("module %q not in go.mod", mod)
 	}
-	pkgDir := filepath.Join(GOMODCACHE, rel)
-	if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
-		return pkgDir
+	pkgDir := filepath.Join(GO.MODCACHE, moduleToCache(mod)+"@"+version, rel)
+	if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 	}
-	return ""
+	return pkgDir, nil
 }
 
 // parseDir parses all non-test .go files in a single directory, respecting
@@ -374,12 +398,17 @@ func findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot strin
 			pkg = p
 		} else {
 			// External package: mark its module used, then recurse into its source.
-			if mod := findModuleForImport(importPath, modPaths); mod != "" {
-				usedMods[mod] = true
+			mod, err := findModuleForImport(importPath, modPaths)
+			if err != nil {
+				log.Fatal(err)
 			}
-			dir := findPackageDir(importPath, info, moduleRoot, modPaths)
-			if dir == "" {
+			if mod == "std" {
 				return
+			}
+			usedMods[mod] = true
+			dir, err := findPackageDir(importPath, info, moduleRoot, modPaths)
+			if err != nil {
+				log.Fatal(err)
 			}
 			if p, ok := parsedDirs[dir]; ok {
 				pkg = p

@@ -179,11 +179,11 @@ func TestFindModuleForImport(t *testing.T) {
 		{"github.com/foo/bar/pkg", "github.com/foo/bar"},
 		{"github.com/foo/bar/extra/thing", "github.com/foo/bar/extra"},
 		{"golang.org/x/sys", "golang.org/x/sys"},
-		{"fmt", ""},
+		{"fmt", "std"},
 		{"github.com/other/pkg", ""},
 	}
 	for _, tc := range cases {
-		got := findModuleForImport(tc.imp, mods)
+		got, _ := findModuleForImport(tc.imp, mods)
 		if got != tc.want {
 			t.Errorf("findModuleForImport(%q) = %q, want %q", tc.imp, got, tc.want)
 		}
@@ -368,9 +368,9 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	wantDir := filepath.Join(tmp, filepath.FromSlash(moduleToCache("github.com/DataDog/zstd")+"@v1.5.5"), "subpkg")
 	must(t, os.MkdirAll(wantDir, 0755))
 
-	old := GOMODCACHE
-	GOMODCACHE = tmp
-	t.Cleanup(func() { GOMODCACHE = old })
+	old := GO
+	GO.MODCACHE = tmp
+	t.Cleanup(func() { GO = old })
 
 	info := modInfo{
 		modulePath: "example.com/app",
@@ -382,7 +382,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	}
 	modPaths := requirePaths(info)
 
-	got := findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
+	got, _ := findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
 	if got != wantDir {
 		t.Errorf("got %q, want %q", got, wantDir)
 	}
