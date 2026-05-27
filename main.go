@@ -200,7 +200,7 @@ func fileIncluded(content []byte, tagOK func(string) bool) bool {
 		}
 		expr, err := constraint.Parse(line)
 		if err != nil {
-			continue
+			log.Fatalf("bad constraint %q: %v", line, err)
 		}
 		if !expr.Eval(tagOK) {
 			return false
@@ -286,7 +286,7 @@ func (GO goVars) findPackageDir(importPath string, info modInfo, moduleRoot stri
 func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return pkgInfo{}
+		log.Fatal(err)
 	}
 	var info pkgInfo
 	fileset := token.NewFileSet()
@@ -297,14 +297,14 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 		}
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			continue
+			log.Fatal(err)
 		}
 		if !fileIncluded(content, tagOK) {
 			continue
 		}
 		f, err := parser.ParseFile(fileset, name, content, 0)
 		if err != nil {
-			continue
+			log.Fatal(err)
 		}
 		if f.Name.Name == "main" {
 			info.isMain = true
@@ -326,7 +326,7 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 	fileset := token.NewFileSet()
 	err := filepath.WalkDir(moduleRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			log.Fatal(err)
 		}
 		if d.IsDir() {
 			name := d.Name()
@@ -341,14 +341,14 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 		}
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			log.Fatal(err)
 		}
 		if !fileIncluded(content, tagOK) {
 			return nil
 		}
 		f, err := parser.ParseFile(fileset, path, content, 0)
 		if err != nil {
-			return nil
+			log.Fatal(err)
 		}
 		dir := filepath.Dir(path)
 		rel, _ := filepath.Rel(moduleRoot, dir)
