@@ -272,7 +272,7 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 		return pkgInfo{}
 	}
 	var info pkgInfo
-	fset := token.NewFileSet()
+	fileset := token.NewFileSet()
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -285,7 +285,7 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 		if !fileIncluded(content, tagOK) {
 			continue
 		}
-		f, err := parser.ParseFile(fset, name, content, 0)
+		f, err := parser.ParseFile(fileset, name, content, 0)
 		if err != nil {
 			continue
 		}
@@ -305,8 +305,8 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 // parsePackages walks the module root and returns a map of
 // importPath -> pkgInfo for all non-test packages in the current module.
 func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[string]pkgInfo, error) {
-	pkgs := make(map[string]pkgInfo)
-	fset := token.NewFileSet()
+	packages := make(map[string]pkgInfo)
+	fileset := token.NewFileSet()
 	err := filepath.WalkDir(moduleRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -329,7 +329,7 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 		if !fileIncluded(content, tagOK) {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, content, 0)
+		f, err := parser.ParseFile(fileset, path, content, 0)
 		if err != nil {
 			return nil
 		}
@@ -342,7 +342,7 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 		} else {
 			importPath = modulePath + "/" + rel
 		}
-		pkg := pkgs[importPath]
+		pkg := packages[importPath]
 		if f.Name.Name == "main" {
 			pkg.isMain = true
 		}
@@ -352,30 +352,30 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 				pkg.imports = append(pkg.imports, impPath)
 			}
 		}
-		pkgs[importPath] = pkg
+		packages[importPath] = pkg
 		return nil
 	})
-	return pkgs, err
+	return packages, err
 }
 
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func findUsedModules(pkgs map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
+func findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
 	modPaths := requirePaths(info)
 	usedMods := make(map[string]bool)
-	visitedPkgs := make(map[string]bool)
+	visitedPackages := make(map[string]bool)
 	parsedDirs := make(map[string]pkgInfo)
 
 	var visit func(importPath string)
 	visit = func(importPath string) {
-		if visitedPkgs[importPath] {
+		if visitedPackages[importPath] {
 			return
 		}
-		visitedPkgs[importPath] = true
+		visitedPackages[importPath] = true
 
 		var pkg pkgInfo
-		if p, ok := pkgs[importPath]; ok {
+		if p, ok := packages[importPath]; ok {
 			pkg = p
 		} else {
 			// External package: mark its module used, then recurse into its source.
@@ -399,7 +399,7 @@ func findUsedModules(pkgs map[string]pkgInfo, info modInfo, moduleRoot string, t
 		}
 	}
 
-	for importPath, pkg := range pkgs {
+	for importPath, pkg := range packages {
 		if pkg.isMain {
 			visit(importPath)
 		}
@@ -457,14 +457,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	pkgs, err := parsePackages(moduleRoot, info.modulePath, tagOK)
+	packages, err := parsePackages(moduleRoot, info.modulePath, tagOK)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error parsing packages: %v\n", err)
 		os.Exit(1)
 	}
 
 	hasMain := false
-	for _, pkg := range pkgs {
+	for _, pkg := range packages {
 		if pkg.isMain {
 			hasMain = true
 			break
@@ -475,7 +475,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	usedMods := findUsedModules(pkgs, info, moduleRoot, tagOK)
+	usedMods := findUsedModules(packages, info, moduleRoot, tagOK)
 
 	result := annotateGoMod(string(content), usedMods)
 
