@@ -175,8 +175,8 @@ func makeTagChecker(known map[string]bool) func(string) bool {
 	}
 }
 
-// fileIncluded returns false if the file's build constraints require a custom
-// (non-allowed) tag, meaning the file is excluded from normal builds.
+// fileIncluded returns false if the file's build constraints require
+// disallowed tag, meaning the file is excluded from normal builds.
 func fileIncluded(content []byte, tagOK func(string) bool) bool {
 	scanner := bufio.NewScanner(bytes.NewReader(content))
 	for scanner.Scan() {
