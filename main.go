@@ -23,10 +23,12 @@ type replaceTarget struct {
 }
 
 type modInfo struct {
-	modulePath  string
+	dir         string                   // filesystem path
+	name        string                   // import name
 	requires    map[string]string        // module path → version
 	replaces    map[string]replaceTarget // module path → replacement
 	allowedTags map[string]bool          // extra tags from "// go-mod-annotate:tags" directive
+	content     string
 }
 
 type pkgInfo struct {
@@ -34,13 +36,25 @@ type pkgInfo struct {
 	imports []string
 }
 
-func parseGoMod(content string) modInfo {
-	info := modInfo{
+func readGoMod(path string) modInfo {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", path, err)
+		os.Exit(1)
+	}
+	return parseGoMod(string(content), filepath.Dir(path))
+}
+
+func parseGoMod(content, dir string) modInfo {
+
+	module := modInfo{
+		dir:         dir,
 		requires:    make(map[string]string),
 		replaces:    make(map[string]replaceTarget),
 		allowedTags: maps.Clone(knownTags),
+		content:     content,
 	}
-	scanner := bufio.NewScanner(strings.NewReader(content))
+	scanner := bufio.NewScanner(strings.NewReader(module.content))
 	var block string
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -54,9 +68,9 @@ func parseGoMod(content string) modInfo {
 				return r == ',' || r == ' ' || r == '\t'
 			}) {
 				if len(tag) > 1 && tag[0] == '!' {
-					info.allowedTags[tag[1:]] = false
+					module.allowedTags[tag[1:]] = false
 				} else {
-					info.allowedTags[tag] = true
+					module.allowedTags[tag] = true
 				}
 			}
 			continue
@@ -70,22 +84,22 @@ func parseGoMod(content string) modInfo {
 		}
 		switch {
 		case strings.HasPrefix(line, "module "):
-			info.modulePath = strings.TrimSpace(strings.TrimPrefix(line, "module "))
+			module.name = strings.TrimSpace(strings.TrimPrefix(line, "module "))
 		case line == "require (":
 			block = "require"
 		case line == "replace (":
 			block = "replace"
 		case strings.HasPrefix(line, "require "):
-			addRequire(strings.TrimPrefix(line, "require "), info.requires)
+			addRequire(strings.TrimPrefix(line, "require "), module.requires)
 		case strings.HasPrefix(line, "replace "):
-			addReplace(strings.TrimPrefix(line, "replace "), info.replaces)
+			addReplace(strings.TrimPrefix(line, "replace "), module.replaces)
 		case block == "require":
-			addRequire(line, info.requires)
+			addRequire(line, module.requires)
 		case block == "replace":
-			addReplace(line, info.replaces)
+			addReplace(line, module.replaces)
 		}
 	}
-	return info
+	return module
 }
 
 func addRequire(s string, requires map[string]string) {
@@ -321,58 +335,44 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 
 // parsePackages walks the module root and returns a map of
 // importPath -> pkgInfo for all non-test packages in the current module.
-func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[string]pkgInfo, error) {
-	packages := make(map[string]pkgInfo)
-	fileset := token.NewFileSet()
-	err := filepath.WalkDir(moduleRoot, func(path string, d os.DirEntry, err error) error {
+func parsePackages(module modInfo, tagOK func(string) bool) (map[string]pkgInfo, error) {
+	vendor := filepath.Join(module.dir, "vendor")
+	dirs := make(map[string]bool)
+
+	err := filepath.WalkDir(module.dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == "vendor" || name == "testdata" ||
-				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-				return filepath.SkipDir
-			}
-			return nil
+		if d.IsDir() && path == vendor {
+			return filepath.SkipDir
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if !fileIncluded(content, tagOK) {
-			return nil
-		}
-		f, err := parser.ParseFile(fileset, path, content, 0)
-		if err != nil {
-			log.Fatal(err)
-		}
-		dir := filepath.Dir(path)
-		rel, _ := filepath.Rel(moduleRoot, dir)
-		rel = filepath.ToSlash(rel)
-		var importPath string
-		if rel == "." {
-			importPath = modulePath
-		} else {
-			importPath = modulePath + "/" + rel
-		}
-		pkg := packages[importPath]
-		if f.Name.Name == "main" {
-			pkg.isMain = true
-		}
-		for _, imp := range f.Imports {
-			impPath := strings.Trim(imp.Path.Value, `"`)
-			if impPath != "C" {
-				pkg.imports = append(pkg.imports, impPath)
+		if !d.IsDir() {
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				dirs[filepath.Dir(path)] = true
 			}
 		}
-		packages[importPath] = pkg
 		return nil
 	})
-	return packages, err
+	if err != nil {
+		return nil, err
+	}
+
+	packages := make(map[string]pkgInfo)
+	for path := range dirs {
+		var importPath string
+		if path == module.dir {
+			importPath = module.dir
+		} else {
+			rel, err := filepath.Rel(module.dir, path)
+			if err != nil {
+				panic(err)
+			}
+			importPath = module.dir + "/" + strings.ReplaceAll(rel, string(os.PathSeparator), "/")
+		}
+		packages[importPath] = parseDir(path, tagOK)
+	}
+
+	return packages, nil
 }
 
 // findUsedModules returns the set of module paths reachable from any main
@@ -459,19 +459,13 @@ func main() {
 	modFile := flag.String("f", "go.mod", "path to go.mod file (must be run from module root)")
 	flag.Parse()
 
-	content, err := os.ReadFile(*modFile)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", *modFile, err)
-		os.Exit(1)
-	}
-
-	info := parseGoMod(string(content))
-	if info.modulePath == "" {
+	module := readGoMod(*modFile)
+	if module.name == "" {
 		fmt.Fprintln(os.Stderr, "could not determine module path from go.mod")
 		os.Exit(1)
 	}
 
-	tagOK := makeTagChecker(info.allowedTags)
+	tagOK := makeTagChecker(module.allowedTags)
 
 	moduleRoot, err := filepath.Abs(filepath.Dir(*modFile))
 	if err != nil {
@@ -479,7 +473,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	packages, err := parsePackages(moduleRoot, info.modulePath, tagOK)
+	packages, err := parsePackages(module, tagOK)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error parsing packages: %v\n", err)
 		os.Exit(1)
@@ -499,9 +493,9 @@ func main() {
 
 	GO := findGoDirs()
 
-	usedMods := GO.findUsedModules(packages, info, moduleRoot, tagOK)
+	usedMods := GO.findUsedModules(packages, module, moduleRoot, tagOK)
 
-	result := annotateGoMod(string(content), usedMods)
+	result := annotateGoMod(module.content, usedMods)
 
 	if err := os.WriteFile(*modFile, []byte(result), 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "error writing %s: %v\n", *modFile, err)

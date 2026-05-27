@@ -144,9 +144,9 @@ replace (
 	github.com/orig/mod => github.com/replacement/mod v2.3.4
 )
 `
-	info := parseGoMod(input)
-	if info.modulePath != "example.com/myapp" {
-		t.Errorf("modulePath = %q, want %q", info.modulePath, "example.com/myapp")
+	info := parseGoMod(input, "tmp/myapp/")
+	if info.name != "example.com/myapp" {
+		t.Errorf("modulePath = %q, want %q", info.name, "example.com/myapp")
 	}
 	wantRequires := map[string]string{
 		"github.com/single/dep": "v1.0.0",
@@ -204,7 +204,7 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 		"package engine\nimport _ \"github.com/DataDog/zstd\"\n"), 0644))
 
 	info := modInfo{
-		modulePath: "example.com/app",
+		name: "example.com/app",
 		requires: map[string]string{
 			"engine":                  "v0.0.0",
 			"github.com/DataDog/zstd": "v1.5.5",
@@ -273,7 +273,7 @@ require (
 	github.com/foo/bar v1.2.3
 )
 `
-	info := parseGoMod(input)
+	info := parseGoMod(input, "/tmp/myapp")
 	if !info.allowedTags["pro"] {
 		t.Error("expected 'pro' in allowedTags")
 	}
@@ -300,7 +300,7 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 		"//go:build mint\npackage minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
 	info := modInfo{
-		modulePath: "example.com/app",
+		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
 			"github.com/dustin/go-humanize": "v1.0.0",
@@ -339,7 +339,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 		"package minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
 	info := modInfo{
-		modulePath: "example.com/app",
+		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
 			"github.com/dustin/go-humanize": "v1.0.0",
@@ -375,8 +375,8 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	GO.MODCACHE = tmp
 
 	info := modInfo{
-		modulePath: "example.com/app",
-		requires:   map[string]string{"github.com/orig/zstd": "v0.0.0"},
+		name:     "example.com/app",
+		requires: map[string]string{"github.com/orig/zstd": "v0.0.0"},
 		replaces: map[string]replaceTarget{
 			"github.com/orig/zstd": {modPath: "github.com/DataDog/zstd", version: "v1.5.5"},
 		},
