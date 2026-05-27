@@ -226,11 +226,9 @@ func findGoDirs() goVars {
 	return goVars{lines[0], lines[1]}
 }
 
-var GO = findGoDirs()
-
 // findPackageDir returns the directory containing source for importPath,
 // checking replace directives, vendor/, and the module cache in order.
-func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths []string) (string, error) {
+func (GO goVars) findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths []string) (string, error) {
 	mod, err := findModuleForImport(importPath, modPaths)
 	if err != nil {
 		return "", err
@@ -380,7 +378,7 @@ func parsePackages(moduleRoot, modulePath string, tagOK func(string) bool) (map[
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
+func (GO goVars) findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
 	modPaths := requirePaths(info)
 	usedMods := make(map[string]bool)
 	visitedPackages := make(map[string]bool)
@@ -406,7 +404,7 @@ func findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot strin
 				return
 			}
 			usedMods[mod] = true
-			dir, err := findPackageDir(importPath, info, moduleRoot, modPaths)
+			dir, err := GO.findPackageDir(importPath, info, moduleRoot, modPaths)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -499,7 +497,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	usedMods := findUsedModules(packages, info, moduleRoot, tagOK)
+	GO := findGoDirs()
+
+	usedMods := GO.findUsedModules(packages, info, moduleRoot, tagOK)
 
 	result := annotateGoMod(string(content), usedMods)
 

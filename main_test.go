@@ -216,7 +216,8 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"engine"}},
 	}
 
-	used := findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	GO := findGoDirs()
+	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
 
 	if !used["engine"] {
 		t.Error("engine should be used")
@@ -310,7 +311,8 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	used := findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	GO := findGoDirs()
+	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -348,7 +350,8 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	used := findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	GO := findGoDirs()
+	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -368,9 +371,8 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	wantDir := filepath.Join(tmp, filepath.FromSlash(moduleToCache("github.com/DataDog/zstd")+"@v1.5.5"), "subpkg")
 	must(t, os.MkdirAll(wantDir, 0755))
 
-	old := GO
+	GO := findGoDirs()
 	GO.MODCACHE = tmp
-	t.Cleanup(func() { GO = old })
 
 	info := modInfo{
 		modulePath: "example.com/app",
@@ -382,7 +384,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	}
 	modPaths := requirePaths(info)
 
-	got, _ := findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
+	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
 	if got != wantDir {
 		t.Errorf("got %q, want %q", got, wantDir)
 	}
