@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,7 +151,7 @@ replace (
 	wantRequires := map[string]string{
 		"github.com/single/dep": "v1.0.0",
 		"github.com/foo/bar":    "v1.2.3",
-		"github.com/baz/qux":   "v0.1.0",
+		"github.com/baz/qux":    "v0.1.0",
 		"github.com/orig/mod":   "v1.0.0",
 	}
 	for k, v := range wantRequires {
@@ -229,8 +230,10 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 }
 
 func TestFileIncluded(t *testing.T) {
-	noExtra := makeTagChecker(nil)
-	withMint := makeTagChecker(map[string]bool{"mint": true})
+	noExtra := makeTagChecker(knownTags)
+	tags := maps.Clone(knownTags)
+	tags["mint"] = true
+	withMint := makeTagChecker(tags)
 
 	cases := []struct {
 		src   string
@@ -336,7 +339,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 	info := modInfo{
 		modulePath: "example.com/app",
 		requires: map[string]string{
-			"minio":                       "v0.0.0",
+			"minio":                         "v0.0.0",
 			"github.com/dustin/go-humanize": "v1.0.0",
 		},
 		replaces: map[string]replaceTarget{"minio": {localPath: minioDir}},

@@ -8,6 +8,7 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +22,9 @@ type replaceTarget struct {
 
 type modInfo struct {
 	modulePath  string
-	requires    map[string]string          // module path → version
-	replaces    map[string]replaceTarget   // module path → replacement
-	allowedTags map[string]bool            // extra tags from "// go-mod-annotate:tags" directive
+	requires    map[string]string        // module path → version
+	replaces    map[string]replaceTarget // module path → replacement
+	allowedTags map[string]bool          // extra tags from "// go-mod-annotate:tags" directive
 }
 
 type pkgInfo struct {
@@ -35,7 +36,7 @@ func parseGoMod(content string) modInfo {
 	info := modInfo{
 		requires:    make(map[string]string),
 		replaces:    make(map[string]replaceTarget),
-		allowedTags: make(map[string]bool),
+		allowedTags: maps.Clone(knownTags),
 	}
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	var block string
@@ -50,7 +51,11 @@ func parseGoMod(content string) modInfo {
 			for _, tag := range strings.FieldsFunc(rest, func(r rune) bool {
 				return r == ',' || r == ' ' || r == '\t'
 			}) {
-				info.allowedTags[tag] = true
+				if len(tag) > 1 && tag[0] == '!' {
+					info.allowedTags[tag[1:]] = false
+				} else {
+					info.allowedTags[tag] = true
+				}
 			}
 			continue
 		}
@@ -146,38 +151,25 @@ func moduleToCache(modPath string) string {
 	return sb.String()
 }
 
-// knownOSes and knownArchs are the standard GOOS/GOARCH build tag values.
-var knownOSes = map[string]bool{
+var knownTags = map[string]bool{
 	"aix": true, "android": true, "darwin": true, "dragonfly": true,
 	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
 	"js": true, "linux": true, "nacl": true, "netbsd": true,
 	"openbsd": true, "plan9": true, "solaris": true, "wasip1": true,
 	"windows": true, "zos": true,
-}
-
-var knownArchs = map[string]bool{
 	"386": true, "amd64": true, "arm": true, "arm64": true,
 	"loong64": true, "mips": true, "mipsle": true, "mips64": true,
 	"mips64le": true, "ppc64": true, "ppc64le": true, "riscv64": true,
 	"s390x": true, "sparc64": true, "wasm": true,
+	"cgo": true, "gc": true, "gccgo": true, "unix": true, "race": true,
+
+	"ignore": false,
 }
 
-// makeTagChecker returns a function that returns true for known standard build
-// tags (GOOS, GOARCH, toolchain, go version) and any extra tags the caller
-// allows. Unknown custom tags return false, excluding files gated on them.
-func makeTagChecker(allowedTags map[string]bool) func(string) bool {
+func makeTagChecker(known map[string]bool) func(string) bool {
 	return func(tag string) bool {
-		if allowedTags[tag] {
-			return true
-		}
-		if knownOSes[tag] || knownArchs[tag] {
-			return true
-		}
-		switch tag {
-		case "cgo", "gc", "gccgo", "unix", "race":
-			return true
-		case "ignore":
-			return false
+		if v, ok := known[tag]; ok {
+			return v
 		}
 		return strings.HasPrefix(tag, "go1.")
 	}
