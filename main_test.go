@@ -358,6 +358,36 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 	}
 }
 
+// TestFindPackageDirModuleReplacement verifies that a replace directive pointing
+// to another module (not a local path) resolves via the module cache, including
+// the !-encoding for uppercase letters in the replacement module path.
+func TestFindPackageDirModuleReplacement(t *testing.T) {
+	tmp := t.TempDir()
+
+	// github.com/DataDog/zstd encodes to github.com/!data!dog/zstd in the cache.
+	wantDir := filepath.Join(tmp, filepath.FromSlash(moduleToCache("github.com/DataDog/zstd")+"@v1.5.5"), "subpkg")
+	must(t, os.MkdirAll(wantDir, 0755))
+
+	old := GOMODCACHE
+	GOMODCACHE = tmp
+	t.Cleanup(func() { GOMODCACHE = old })
+
+	info := modInfo{
+		modulePath: "example.com/app",
+		requires:   map[string]string{"github.com/orig/zstd": "v0.0.0"},
+		replaces: map[string]replaceTarget{
+			"github.com/orig/zstd": {modPath: "github.com/DataDog/zstd", version: "v1.5.5"},
+		},
+		allowedTags: make(map[string]bool),
+	}
+	modPaths := requirePaths(info)
+
+	got := findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
+	if got != wantDir {
+		t.Errorf("got %q, want %q", got, wantDir)
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

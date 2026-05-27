@@ -233,7 +233,7 @@ func findPackageDir(importPath string, info modInfo, moduleRoot string, modPaths
 		}
 		// Module replacement: find in cache under the replacement module@version.
 		if rt.modPath != "" && rt.version != "" {
-			pkgDir := filepath.Join(GOMODCACHE, rel)
+			pkgDir := filepath.Join(GOMODCACHE, moduleToCache(rt.modPath)+"@"+rt.version, rel)
 			if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
 				return pkgDir
 			}
