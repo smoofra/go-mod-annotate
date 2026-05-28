@@ -170,10 +170,10 @@ replace (
 }
 
 func TestFindModuleForImport(t *testing.T) {
-	mods := []string{
-		"github.com/foo/bar",
-		"github.com/foo/bar/extra",
-		"golang.org/x/sys",
+	mods := map[string]string{
+		"github.com/foo/bar":       "dummy",
+		"github.com/foo/bar/extra": "dummy",
+		"golang.org/x/sys":         "dummy",
 	}
 	cases := []struct{ imp, want string }{
 		{"github.com/foo/bar/pkg", "github.com/foo/bar"},
@@ -182,8 +182,9 @@ func TestFindModuleForImport(t *testing.T) {
 		{"fmt", "std"},
 		{"github.com/other/pkg", ""},
 	}
+	info := modInfo{requires: mods}
 	for _, tc := range cases {
-		got, _ := findModuleForImport(tc.imp, mods)
+		got, _ := info.findModuleForImport(tc.imp)
 		if got != tc.want {
 			t.Errorf("findModuleForImport(%q) = %q, want %q", tc.imp, got, tc.want)
 		}
@@ -382,9 +383,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 		},
 		allowedTags: make(map[string]bool),
 	}
-	modPaths := requirePaths(info)
-
-	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info, tmp, modPaths)
+	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info, tmp)
 	if got != wantDir {
 		t.Errorf("got %q, want %q", got, wantDir)
 	}
