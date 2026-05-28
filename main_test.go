@@ -182,7 +182,7 @@ func TestFindModuleForImport(t *testing.T) {
 		{"fmt", "std"},
 		{"github.com/other/pkg", ""},
 	}
-	info := modInfo{requires: mods}
+	info := Module{requires: mods}
 	for _, tc := range cases {
 		got, _ := info.findModuleForImport(tc.imp)
 		if got != tc.want {
@@ -204,16 +204,16 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(engineDir, "engine.go"), []byte(
 		"package engine\nimport _ \"github.com/DataDog/zstd\"\n"), 0644))
 
-	info := modInfo{
+	info := Module{
 		name: "example.com/app",
 		requires: map[string]string{
 			"engine":                  "v0.0.0",
 			"github.com/DataDog/zstd": "v1.5.5",
 			"github.com/unused/pkg":   "v0.1.0",
 		},
-		replaces: map[string]replaceTarget{"engine": {localPath: engineDir}},
+		replaces: map[string]Replacement{"engine": {localPath: engineDir}},
 	}
-	pkgs := map[string]pkgInfo{
+	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"engine"}},
 	}
 
@@ -300,15 +300,15 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(minioDir, "functional_tests.go"), []byte(
 		"//go:build mint\npackage minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
-	info := modInfo{
+	info := Module{
 		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
 			"github.com/dustin/go-humanize": "v1.0.0",
 		},
-		replaces: map[string]replaceTarget{"minio": {localPath: minioDir}},
+		replaces: map[string]Replacement{"minio": {localPath: minioDir}},
 	}
-	pkgs := map[string]pkgInfo{
+	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
@@ -339,15 +339,15 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(minioDir, "minio_test.go"), []byte(
 		"package minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
-	info := modInfo{
+	info := Module{
 		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
 			"github.com/dustin/go-humanize": "v1.0.0",
 		},
-		replaces: map[string]replaceTarget{"minio": {localPath: minioDir}},
+		replaces: map[string]Replacement{"minio": {localPath: minioDir}},
 	}
-	pkgs := map[string]pkgInfo{
+	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
@@ -375,10 +375,10 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	GO := findGoDirs()
 	GO.MODCACHE = tmp
 
-	info := modInfo{
+	info := Module{
 		name:     "example.com/app",
 		requires: map[string]string{"github.com/orig/zstd": "v0.0.0"},
-		replaces: map[string]replaceTarget{
+		replaces: map[string]Replacement{
 			"github.com/orig/zstd": {modPath: "github.com/DataDog/zstd", version: "v1.5.5"},
 		},
 		allowedTags: make(map[string]bool),

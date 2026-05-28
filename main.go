@@ -16,27 +16,27 @@ import (
 	"strings"
 )
 
-type replaceTarget struct {
+type Replacement struct {
 	localPath string // non-empty for local-path replaces
 	modPath   string // non-empty for module-replacement replaces
 	version   string // version for module-replacement replaces
 }
 
-type modInfo struct {
-	dir         string                   // filesystem path
-	name        string                   // import name
-	requires    map[string]string        // module path → version
-	replaces    map[string]replaceTarget // module path → replacement
-	allowedTags map[string]bool          // extra tags from "// go-mod-annotate:tags" directive
+type Module struct {
+	dir         string                 // filesystem path
+	name        string                 // import name
+	requires    map[string]string      // module path → version
+	replaces    map[string]Replacement // module path → replacement
+	allowedTags map[string]bool        // extra tags from "// go-mod-annotate:tags" directive
 	content     string
 }
 
-type pkgInfo struct {
+type Package struct {
 	isMain  bool
 	imports []string
 }
 
-func readGoMod(path string) modInfo {
+func readGoMod(path string) Module {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", path, err)
@@ -45,12 +45,12 @@ func readGoMod(path string) modInfo {
 	return parseGoMod(string(content), filepath.Dir(path))
 }
 
-func parseGoMod(content, dir string) modInfo {
+func parseGoMod(content, dir string) Module {
 
-	module := modInfo{
+	module := Module{
 		dir:         dir,
 		requires:    make(map[string]string),
-		replaces:    make(map[string]replaceTarget),
+		replaces:    make(map[string]Replacement),
 		allowedTags: maps.Clone(knownTags),
 		content:     content,
 	}
@@ -109,7 +109,7 @@ func addRequire(s string, requires map[string]string) {
 	}
 }
 
-func addReplace(s string, replaces map[string]replaceTarget) {
+func addReplace(s string, replaces map[string]Replacement) {
 	// "from [v] => to [v]"
 	parts := strings.SplitN(s, "=>", 2)
 	if len(parts) != 2 {
@@ -122,17 +122,17 @@ func addReplace(s string, replaces map[string]replaceTarget) {
 	}
 	to := toFields[0]
 	if strings.HasPrefix(to, ".") || filepath.IsAbs(to) {
-		replaces[fromFields[0]] = replaceTarget{localPath: to}
+		replaces[fromFields[0]] = Replacement{localPath: to}
 	} else {
 		ver := ""
 		if len(toFields) >= 2 {
 			ver = toFields[1]
 		}
-		replaces[fromFields[0]] = replaceTarget{modPath: to, version: ver}
+		replaces[fromFields[0]] = Replacement{modPath: to, version: ver}
 	}
 }
 
-func (m *modInfo) findModuleForImport(importPath string) (string, error) {
+func (m *Module) findModuleForImport(importPath string) (string, error) {
 	best := ""
 	for mod := range m.requires {
 		if importPath == mod || strings.HasPrefix(importPath, mod+"/") {
@@ -234,7 +234,7 @@ func findGoDirs() goVars {
 
 // findPackageDir returns the directory containing source for importPath,
 // checking replace directives, vendor/, and the module cache in order.
-func (GO goVars) findPackageDir(importPath string, info modInfo, moduleRoot string) (string, error) {
+func (GO goVars) findPackageDir(importPath string, info Module, moduleRoot string) (string, error) {
 	mod, err := info.findModuleForImport(importPath)
 	if err != nil {
 		return "", err
@@ -289,12 +289,12 @@ func (GO goVars) findPackageDir(importPath string, info modInfo, moduleRoot stri
 
 // parseDir parses all non-test .go files in a single directory, respecting
 // the given build tag checker.
-func parseDir(dir string, tagOK func(string) bool) pkgInfo {
+func parseDir(dir string, tagOK func(string) bool) Package {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		log.Fatal(err)
 	}
-	var info pkgInfo
+	var info Package
 	fileset := token.NewFileSet()
 	for _, entry := range entries {
 		name := entry.Name()
@@ -327,7 +327,7 @@ func parseDir(dir string, tagOK func(string) bool) pkgInfo {
 
 // parsePackages walks the module root and returns a map of
 // importPath -> pkgInfo for all non-test packages in the current module.
-func parsePackages(module modInfo, tagOK func(string) bool) (map[string]pkgInfo, error) {
+func parsePackages(module Module, tagOK func(string) bool) (map[string]Package, error) {
 	vendor := filepath.Join(module.dir, "vendor")
 	dirs := make(map[string]bool)
 
@@ -349,7 +349,7 @@ func parsePackages(module modInfo, tagOK func(string) bool) (map[string]pkgInfo,
 		return nil, err
 	}
 
-	packages := make(map[string]pkgInfo)
+	packages := make(map[string]Package)
 	for path := range dirs {
 		var importPath string
 		if path == module.dir {
@@ -370,10 +370,10 @@ func parsePackages(module modInfo, tagOK func(string) bool) (map[string]pkgInfo,
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func (GO goVars) findUsedModules(packages map[string]pkgInfo, info modInfo, moduleRoot string, tagOK func(string) bool) map[string]bool {
+func (GO goVars) findUsedModules(packages map[string]Package, info Module, moduleRoot string, tagOK func(string) bool) map[string]bool {
 	usedMods := make(map[string]bool)
 	visitedPackages := make(map[string]bool)
-	parsedDirs := make(map[string]pkgInfo)
+	parsedDirs := make(map[string]Package)
 
 	var visit func(importPath string)
 	visit = func(importPath string) {
@@ -382,7 +382,7 @@ func (GO goVars) findUsedModules(packages map[string]pkgInfo, info modInfo, modu
 		}
 		visitedPackages[importPath] = true
 
-		var pkg pkgInfo
+		var pkg Package
 		if p, ok := packages[importPath]; ok {
 			pkg = p
 		} else {
