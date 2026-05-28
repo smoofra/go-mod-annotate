@@ -134,9 +134,9 @@ func addReplace(s string, replaces map[string]Replacement) {
 	}
 }
 
-func (m *Module) findModuleForImport(importPath string) (string, error) {
+func (root *Module) findModuleForImport(importPath string) (string, error) {
 	best := ""
-	for mod := range m.requires {
+	for mod := range root.requires {
 		if importPath == mod || strings.HasPrefix(importPath, mod+"/") {
 			if len(mod) > len(best) {
 				best = mod
@@ -236,15 +236,15 @@ func findGoDirs() GoVars {
 
 // findPackageDir returns the directory containing source for importPath,
 // checking replace directives, vendor/, and the module cache in order.
-func (info Module) findPackageDir(importPath string) (string, error) {
-	mod, err := info.findModuleForImport(importPath)
+func (root Module) findPackageDir(importPath string) (string, error) {
+	mod, err := root.findModuleForImport(importPath)
 	if err != nil {
 		return "", err
 	}
 	rel := filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(importPath, mod), "/"))
 
 	if mod == "std" {
-		stdDir := filepath.Join(info.GO.ROOT, "src", importPath)
+		stdDir := filepath.Join(root.GO.ROOT, "src", importPath)
 		if fi, err := os.Stat(stdDir); err != nil || !fi.IsDir() {
 			return "", fmt.Errorf("package %q not found at %q", importPath, stdDir)
 		}
@@ -252,17 +252,17 @@ func (info Module) findPackageDir(importPath string) (string, error) {
 	}
 
 	// Replace directive takes priority.
-	if replacement, ok := info.replaces[mod]; ok {
+	if replacement, ok := root.replaces[mod]; ok {
 		if replacement.localPath != "" {
 			if filepath.IsAbs(replacement.localPath) {
 				return filepath.Join(replacement.localPath, rel), nil
 			} else {
-				return filepath.Join(info.dir, replacement.localPath, rel), nil
+				return filepath.Join(root.dir, replacement.localPath, rel), nil
 			}
 		}
 		// Module replacement: find in cache under the replacement module@version.
 		if replacement.modPath != "" && replacement.version != "" {
-			pkgDir := filepath.Join(info.GO.MODCACHE, moduleToCache(replacement.modPath)+"@"+replacement.version, rel)
+			pkgDir := filepath.Join(root.GO.MODCACHE, moduleToCache(replacement.modPath)+"@"+replacement.version, rel)
 			if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
 				return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 			}
@@ -272,31 +272,31 @@ func (info Module) findPackageDir(importPath string) (string, error) {
 	}
 
 	// Try vendor/.
-	vendorDir := filepath.Join(info.dir, "vendor", filepath.FromSlash(importPath))
+	vendorDir := filepath.Join(root.dir, "vendor", filepath.FromSlash(importPath))
 	if fi, err := os.Stat(vendorDir); err == nil && fi.IsDir() {
 		return vendorDir, nil
 	}
 
 	// Try module cache.
-	version := info.requires[mod]
+	version := root.requires[mod]
 	if version == "" {
 		return "", fmt.Errorf("module %q not in go.mod", mod)
 	}
-	pkgDir := filepath.Join(info.GO.MODCACHE, moduleToCache(mod)+"@"+version, rel)
+	pkgDir := filepath.Join(root.GO.MODCACHE, moduleToCache(mod)+"@"+version, rel)
 	if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 	}
 	return pkgDir, nil
 }
 
-// parseDir parses all non-test .go files in a single directory, respecting
+// parsePackage parses all non-test .go files in a single directory, respecting
 // the given build tag checker.
-func parseDir(dir string, tagOK func(string) bool) Package {
+func parsePackage(dir string, tagOK func(string) bool) Package {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		log.Fatal(err)
 	}
-	var info Package
+	var pkg Package
 	fileset := token.NewFileSet()
 	for _, entry := range entries {
 		name := entry.Name()
@@ -315,25 +315,25 @@ func parseDir(dir string, tagOK func(string) bool) Package {
 			log.Fatal(err)
 		}
 		if f.Name.Name == "main" {
-			info.isMain = true
+			pkg.isMain = true
 		}
 		for _, imp := range f.Imports {
 			impPath := strings.Trim(imp.Path.Value, `"`)
 			if impPath != "C" {
-				info.imports = append(info.imports, impPath)
+				pkg.imports = append(pkg.imports, impPath)
 			}
 		}
 	}
-	return info
+	return pkg
 }
 
 // parsePackages walks the module root and returns a map of
-// importPath -> pkgInfo for all non-test packages in the current module.
-func (module Module) parsePackages(tagOK func(string) bool) (map[string]Package, error) {
-	vendor := filepath.Join(module.dir, "vendor")
+// importPath -> Package for all non-test packages in the current module.
+func (root Module) parsePackages(tagOK func(string) bool) (map[string]Package, error) {
+	vendor := filepath.Join(root.dir, "vendor")
 	dirs := make(map[string]bool)
 
-	err := filepath.WalkDir(module.dir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(root.dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -354,16 +354,16 @@ func (module Module) parsePackages(tagOK func(string) bool) (map[string]Package,
 	packages := make(map[string]Package)
 	for path := range dirs {
 		var importPath string
-		if path == module.dir {
-			importPath = module.dir
+		if path == root.dir {
+			importPath = root.dir
 		} else {
-			rel, err := filepath.Rel(module.dir, path)
+			rel, err := filepath.Rel(root.dir, path)
 			if err != nil {
 				panic(err)
 			}
-			importPath = module.dir + "/" + strings.ReplaceAll(rel, string(os.PathSeparator), "/")
+			importPath = root.dir + "/" + strings.ReplaceAll(rel, string(os.PathSeparator), "/")
 		}
-		packages[importPath] = parseDir(path, tagOK)
+		packages[importPath] = parsePackage(path, tagOK)
 	}
 
 	return packages, nil
@@ -372,7 +372,7 @@ func (module Module) parsePackages(tagOK func(string) bool) (map[string]Package,
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func (info Module) findUsedModules(packages map[string]Package, tagOK func(string) bool) map[string]bool {
+func (root Module) findUsedModules(packages map[string]Package, tagOK func(string) bool) map[string]bool {
 	usedMods := make(map[string]bool)
 	visitedPackages := make(map[string]bool)
 	parsedDirs := make(map[string]Package)
@@ -389,7 +389,7 @@ func (info Module) findUsedModules(packages map[string]Package, tagOK func(strin
 			pkg = p
 		} else {
 			// External package: mark its module used, then recurse into its source.
-			mod, err := info.findModuleForImport(importPath)
+			mod, err := root.findModuleForImport(importPath)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -397,14 +397,14 @@ func (info Module) findUsedModules(packages map[string]Package, tagOK func(strin
 				return
 			}
 			usedMods[mod] = true
-			dir, err := info.findPackageDir(importPath)
+			dir, err := root.findPackageDir(importPath)
 			if err != nil {
 				log.Fatal(err)
 			}
 			if p, ok := parsedDirs[dir]; ok {
 				pkg = p
 			} else {
-				pkg = parseDir(dir, tagOK)
+				pkg = parsePackage(dir, tagOK)
 				parsedDirs[dir] = pkg
 			}
 		}

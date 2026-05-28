@@ -144,9 +144,9 @@ replace (
 	github.com/orig/mod => github.com/replacement/mod v2.3.4
 )
 `
-	info := GoVars{}.parseGoMod(input, "tmp/myapp/")
-	if info.name != "example.com/myapp" {
-		t.Errorf("modulePath = %q, want %q", info.name, "example.com/myapp")
+	module := GoVars{}.parseGoMod(input, "tmp/myapp/")
+	if module.name != "example.com/myapp" {
+		t.Errorf("modulePath = %q, want %q", module.name, "example.com/myapp")
 	}
 	wantRequires := map[string]string{
 		"github.com/single/dep": "v1.0.0",
@@ -155,15 +155,15 @@ replace (
 		"github.com/orig/mod":   "v1.0.0",
 	}
 	for k, v := range wantRequires {
-		if info.requires[k] != v {
-			t.Errorf("requires[%q] = %q, want %q", k, info.requires[k], v)
+		if module.requires[k] != v {
+			t.Errorf("requires[%q] = %q, want %q", k, module.requires[k], v)
 		}
 	}
-	localRT := info.replaces["github.com/baz/qux"]
+	localRT := module.replaces["github.com/baz/qux"]
 	if localRT.localPath != "../local/baz" {
 		t.Errorf("replaces[baz/qux].localPath = %q, want %q", localRT.localPath, "../local/baz")
 	}
-	modRT := info.replaces["github.com/orig/mod"]
+	modRT := module.replaces["github.com/orig/mod"]
 	if modRT.modPath != "github.com/replacement/mod" || modRT.version != "v2.3.4" {
 		t.Errorf("replaces[orig/mod] = {%q %q}, want {replacement/mod v2.3.4}", modRT.modPath, modRT.version)
 	}
@@ -182,9 +182,9 @@ func TestFindModuleForImport(t *testing.T) {
 		{"fmt", "std"},
 		{"github.com/other/pkg", ""},
 	}
-	info := Module{requires: mods}
+	module := Module{requires: mods}
 	for _, tc := range cases {
-		got, _ := info.findModuleForImport(tc.imp)
+		got, _ := module.findModuleForImport(tc.imp)
 		if got != tc.want {
 			t.Errorf("findModuleForImport(%q) = %q, want %q", tc.imp, got, tc.want)
 		}
@@ -204,7 +204,7 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(engineDir, "engine.go"), []byte(
 		"package engine\nimport _ \"github.com/DataDog/zstd\"\n"), 0644))
 
-	info := Module{
+	module := Module{
 		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
@@ -219,7 +219,7 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"engine"}},
 	}
 
-	used := info.findUsedModules(pkgs, makeTagChecker(nil))
+	used := module.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["engine"] {
 		t.Error("engine should be used")
@@ -275,14 +275,14 @@ require (
 	github.com/foo/bar v1.2.3
 )
 `
-	info := GoVars{}.parseGoMod(input, "/tmp/myapp")
-	if !info.allowedTags["pro"] {
+	module := GoVars{}.parseGoMod(input, "/tmp/myapp")
+	if !module.allowedTags["pro"] {
 		t.Error("expected 'pro' in allowedTags")
 	}
-	if !info.allowedTags["integration"] {
+	if !module.allowedTags["integration"] {
 		t.Error("expected 'integration' in allowedTags")
 	}
-	if info.allowedTags["mint"] {
+	if module.allowedTags["mint"] {
 		t.Error("'mint' should not be in allowedTags")
 	}
 }
@@ -301,7 +301,7 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(minioDir, "functional_tests.go"), []byte(
 		"//go:build mint\npackage minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
-	info := Module{
+	module := Module{
 		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
@@ -315,7 +315,7 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	used := info.findUsedModules(pkgs, makeTagChecker(nil))
+	used := module.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -341,7 +341,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(minioDir, "minio_test.go"), []byte(
 		"package minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
-	info := Module{
+	module := Module{
 		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
@@ -355,7 +355,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	used := info.findUsedModules(pkgs, makeTagChecker(nil))
+	used := module.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -378,7 +378,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	GO := findGoDirs()
 	GO.MODCACHE = tmp
 
-	info := Module{
+	module := Module{
 		dir:      tmp,
 		name:     "example.com/app",
 		requires: map[string]string{"github.com/orig/zstd": "v0.0.0"},
@@ -388,7 +388,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 		allowedTags: make(map[string]bool),
 		GO:          GO,
 	}
-	got, err := info.findPackageDir("github.com/orig/zstd/subpkg")
+	got, err := module.findPackageDir("github.com/orig/zstd/subpkg")
 	if err != nil {
 		t.Error(err)
 	} else if got != wantDir {
