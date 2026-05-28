@@ -205,6 +205,7 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 		"package engine\nimport _ \"github.com/DataDog/zstd\"\n"), 0644))
 
 	info := Module{
+		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
 			"engine":                  "v0.0.0",
@@ -218,7 +219,7 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 	}
 
 	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
 
 	if !used["engine"] {
 		t.Error("engine should be used")
@@ -301,6 +302,7 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 		"//go:build mint\npackage minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
 	info := Module{
+		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
@@ -313,7 +315,7 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 	}
 
 	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -340,6 +342,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 		"package minio\nimport _ \"github.com/dustin/go-humanize\"\n"), 0644))
 
 	info := Module{
+		dir:  tmp,
 		name: "example.com/app",
 		requires: map[string]string{
 			"minio":                         "v0.0.0",
@@ -352,7 +355,7 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 	}
 
 	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, tmp, makeTagChecker(nil))
+	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -376,6 +379,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 	GO.MODCACHE = tmp
 
 	info := Module{
+		dir:      tmp,
 		name:     "example.com/app",
 		requires: map[string]string{"github.com/orig/zstd": "v0.0.0"},
 		replaces: map[string]Replacement{
@@ -383,7 +387,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 		},
 		allowedTags: make(map[string]bool),
 	}
-	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info, tmp)
+	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info)
 	if got != wantDir {
 		t.Errorf("got %q, want %q", got, wantDir)
 	}
