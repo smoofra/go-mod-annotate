@@ -29,6 +29,7 @@ type Module struct {
 	replaces    map[string]Replacement // module path → replacement
 	allowedTags map[string]bool        // extra tags from "// go-mod-annotate:tags" directive
 	content     string
+	GO          GoVars
 }
 
 type Package struct {
@@ -36,16 +37,16 @@ type Package struct {
 	imports []string
 }
 
-func readGoMod(path string) Module {
+func (GO GoVars) readGoMod(path string) Module {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", path, err)
 		os.Exit(1)
 	}
-	return parseGoMod(string(content), filepath.Dir(path))
+	return GO.parseGoMod(string(content), filepath.Dir(path))
 }
 
-func parseGoMod(content, dir string) Module {
+func (GO GoVars) parseGoMod(content, dir string) Module {
 
 	module := Module{
 		dir:         dir,
@@ -53,6 +54,7 @@ func parseGoMod(content, dir string) Module {
 		replaces:    make(map[string]Replacement),
 		allowedTags: maps.Clone(knownTags),
 		content:     content,
+		GO:          GO,
 	}
 	scanner := bufio.NewScanner(strings.NewReader(module.content))
 	var block string
@@ -215,12 +217,12 @@ func fileIncluded(content []byte, tagOK func(string) bool) bool {
 	return true
 }
 
-type goVars struct {
+type GoVars struct {
 	ROOT     string
 	MODCACHE string
 }
 
-func findGoDirs() goVars {
+func findGoDirs() GoVars {
 	out, err := exec.Command("go", "env", "GOROOT", "GOMODCACHE").Output()
 	if err != nil {
 		log.Fatalf("Failed to get go env: %v", err)
@@ -229,12 +231,12 @@ func findGoDirs() goVars {
 	if len(lines) != 2 {
 		log.Fatalf("bad output from go env: %q", out)
 	}
-	return goVars{lines[0], lines[1]}
+	return GoVars{lines[0], lines[1]}
 }
 
 // findPackageDir returns the directory containing source for importPath,
 // checking replace directives, vendor/, and the module cache in order.
-func (GO goVars) findPackageDir(importPath string, info Module) (string, error) {
+func (info Module) findPackageDir(importPath string) (string, error) {
 	mod, err := info.findModuleForImport(importPath)
 	if err != nil {
 		return "", err
@@ -242,7 +244,7 @@ func (GO goVars) findPackageDir(importPath string, info Module) (string, error) 
 	rel := filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(importPath, mod), "/"))
 
 	if mod == "std" {
-		stdDir := filepath.Join(GO.ROOT, "src", importPath)
+		stdDir := filepath.Join(info.GO.ROOT, "src", importPath)
 		if fi, err := os.Stat(stdDir); err != nil || !fi.IsDir() {
 			return "", fmt.Errorf("package %q not found at %q", importPath, stdDir)
 		}
@@ -260,7 +262,7 @@ func (GO goVars) findPackageDir(importPath string, info Module) (string, error) 
 		}
 		// Module replacement: find in cache under the replacement module@version.
 		if replacement.modPath != "" && replacement.version != "" {
-			pkgDir := filepath.Join(GO.MODCACHE, moduleToCache(replacement.modPath)+"@"+replacement.version, rel)
+			pkgDir := filepath.Join(info.GO.MODCACHE, moduleToCache(replacement.modPath)+"@"+replacement.version, rel)
 			if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
 				return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 			}
@@ -280,7 +282,7 @@ func (GO goVars) findPackageDir(importPath string, info Module) (string, error) 
 	if version == "" {
 		return "", fmt.Errorf("module %q not in go.mod", mod)
 	}
-	pkgDir := filepath.Join(GO.MODCACHE, moduleToCache(mod)+"@"+version, rel)
+	pkgDir := filepath.Join(info.GO.MODCACHE, moduleToCache(mod)+"@"+version, rel)
 	if fi, err := os.Stat(pkgDir); err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("package %q not found at %q", importPath, pkgDir)
 	}
@@ -327,7 +329,7 @@ func parseDir(dir string, tagOK func(string) bool) Package {
 
 // parsePackages walks the module root and returns a map of
 // importPath -> pkgInfo for all non-test packages in the current module.
-func parsePackages(module Module, tagOK func(string) bool) (map[string]Package, error) {
+func (module Module) parsePackages(tagOK func(string) bool) (map[string]Package, error) {
 	vendor := filepath.Join(module.dir, "vendor")
 	dirs := make(map[string]bool)
 
@@ -370,7 +372,7 @@ func parsePackages(module Module, tagOK func(string) bool) (map[string]Package, 
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func (GO goVars) findUsedModules(packages map[string]Package, info Module, tagOK func(string) bool) map[string]bool {
+func (info Module) findUsedModules(packages map[string]Package, tagOK func(string) bool) map[string]bool {
 	usedMods := make(map[string]bool)
 	visitedPackages := make(map[string]bool)
 	parsedDirs := make(map[string]Package)
@@ -395,7 +397,7 @@ func (GO goVars) findUsedModules(packages map[string]Package, info Module, tagOK
 				return
 			}
 			usedMods[mod] = true
-			dir, err := GO.findPackageDir(importPath, info)
+			dir, err := info.findPackageDir(importPath)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -450,7 +452,8 @@ func main() {
 	modFile := flag.String("f", "go.mod", "path to go.mod file (must be run from module root)")
 	flag.Parse()
 
-	module := readGoMod(*modFile)
+	GO := findGoDirs()
+	module := GO.readGoMod(*modFile)
 	if module.name == "" {
 		fmt.Fprintln(os.Stderr, "could not determine module path from go.mod")
 		os.Exit(1)
@@ -458,7 +461,7 @@ func main() {
 
 	tagOK := makeTagChecker(module.allowedTags)
 
-	packages, err := parsePackages(module, tagOK)
+	packages, err := module.parsePackages(tagOK)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error parsing packages: %v\n", err)
 		os.Exit(1)
@@ -476,9 +479,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	GO := findGoDirs()
-
-	usedMods := GO.findUsedModules(packages, module, tagOK)
+	usedMods := module.findUsedModules(packages, tagOK)
 
 	result := annotateGoMod(module.content, usedMods)
 

@@ -144,7 +144,7 @@ replace (
 	github.com/orig/mod => github.com/replacement/mod v2.3.4
 )
 `
-	info := parseGoMod(input, "tmp/myapp/")
+	info := GoVars{}.parseGoMod(input, "tmp/myapp/")
 	if info.name != "example.com/myapp" {
 		t.Errorf("modulePath = %q, want %q", info.name, "example.com/myapp")
 	}
@@ -213,13 +213,13 @@ func TestFindUsedModulesTransitive(t *testing.T) {
 			"github.com/unused/pkg":   "v0.1.0",
 		},
 		replaces: map[string]Replacement{"engine": {localPath: engineDir}},
+		GO:       findGoDirs(),
 	}
 	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"engine"}},
 	}
 
-	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
+	used := info.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["engine"] {
 		t.Error("engine should be used")
@@ -275,7 +275,7 @@ require (
 	github.com/foo/bar v1.2.3
 )
 `
-	info := parseGoMod(input, "/tmp/myapp")
+	info := GoVars{}.parseGoMod(input, "/tmp/myapp")
 	if !info.allowedTags["pro"] {
 		t.Error("expected 'pro' in allowedTags")
 	}
@@ -309,13 +309,13 @@ func TestFindUsedModulesIgnoresCustomTagFiles(t *testing.T) {
 			"github.com/dustin/go-humanize": "v1.0.0",
 		},
 		replaces: map[string]Replacement{"minio": {localPath: minioDir}},
+		GO:       findGoDirs(),
 	}
 	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
+	used := info.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -349,13 +349,13 @@ func TestFindUsedModulesIgnoresTestImports(t *testing.T) {
 			"github.com/dustin/go-humanize": "v1.0.0",
 		},
 		replaces: map[string]Replacement{"minio": {localPath: minioDir}},
+		GO:       findGoDirs(),
 	}
 	pkgs := map[string]Package{
 		"example.com/app/cmd/main": {isMain: true, imports: []string{"minio"}},
 	}
 
-	GO := findGoDirs()
-	used := GO.findUsedModules(pkgs, info, makeTagChecker(nil))
+	used := info.findUsedModules(pkgs, makeTagChecker(nil))
 
 	if !used["minio"] {
 		t.Error("minio should be used")
@@ -386,9 +386,12 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 			"github.com/orig/zstd": {modPath: "github.com/DataDog/zstd", version: "v1.5.5"},
 		},
 		allowedTags: make(map[string]bool),
+		GO:          GO,
 	}
-	got, _ := GO.findPackageDir("github.com/orig/zstd/subpkg", info)
-	if got != wantDir {
+	got, err := info.findPackageDir("github.com/orig/zstd/subpkg")
+	if err != nil {
+		t.Error(err)
+	} else if got != wantDir {
 		t.Errorf("got %q, want %q", got, wantDir)
 	}
 }
