@@ -23,13 +23,13 @@ type Replacement struct {
 }
 
 type Module struct {
-	dir         string                 // filesystem path
-	name        string                 // import name
-	requires    map[string]string      // module path → version
-	replaces    map[string]Replacement // module path → replacement
-	allowedTags map[string]bool        // extra tags from "// go-mod-annotate:tags" directive
-	content     string
-	GO          GoVars
+	dir      string                 // filesystem path
+	name     string                 // import name
+	requires map[string]string      // module path → version
+	replaces map[string]Replacement // module path → replacement
+	tags     string                 // list of tags to include
+	content  string
+	GO       GoVars
 }
 
 type Package struct {
@@ -49,12 +49,11 @@ func (GO GoVars) readGoMod(path string) Module {
 func (GO GoVars) parseGoMod(content, dir string) Module {
 
 	module := Module{
-		dir:         dir,
-		requires:    make(map[string]string),
-		replaces:    make(map[string]Replacement),
-		allowedTags: maps.Clone(knownTags),
-		content:     content,
-		GO:          GO,
+		dir:      dir,
+		requires: make(map[string]string),
+		replaces: make(map[string]Replacement),
+		content:  content,
+		GO:       GO,
 	}
 	scanner := bufio.NewScanner(strings.NewReader(module.content))
 	var block string
@@ -65,16 +64,7 @@ func (GO GoVars) parseGoMod(content, dir string) Module {
 		}
 		// Directive comment: // go-mod-annotate:tags tag1 tag2 ...
 		if strings.HasPrefix(line, "// go-mod-annotate:tags") {
-			rest := strings.TrimSpace(line[len("// go-mod-annotate:tags"):])
-			for _, tag := range strings.FieldsFunc(rest, func(r rune) bool {
-				return r == ',' || r == ' ' || r == '\t'
-			}) {
-				if len(tag) > 1 && tag[0] == '!' {
-					module.allowedTags[tag[1:]] = false
-				} else {
-					module.allowedTags[tag] = true
-				}
-			}
+			module.tags += " " + strings.TrimSpace(line[len("// go-mod-annotate:tags"):])
 			continue
 		}
 		if strings.HasPrefix(line, "//") {
@@ -442,8 +432,23 @@ func annotateLine(line string, usedMods map[string]bool) string {
 	return base
 }
 
+func parseTags(tagsString string) map[string]bool {
+	tags := maps.Clone(knownTags)
+	for _, tag := range strings.FieldsFunc(tagsString, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	}) {
+		if len(tag) > 1 && tag[0] == '!' {
+			tags[tag[1:]] = false
+		} else {
+			tags[tag] = true
+		}
+	}
+	return tags
+}
+
 func main() {
 	modFile := flag.String("f", "go.mod", "path to go.mod file (must be run from module root)")
+	tagsArg := flag.String("tags", "", "list of tags to include")
 	flag.Parse()
 
 	GO := findGoDirs()
@@ -453,7 +458,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	tagOK := makeTagChecker(module.allowedTags)
+	tagOK := makeTagChecker(parseTags(*tagsArg + " " + module.tags))
 
 	packages, err := module.parsePackages(tagOK)
 	if err != nil {

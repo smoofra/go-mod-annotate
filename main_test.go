@@ -276,13 +276,14 @@ require (
 )
 `
 	module := GoVars{}.parseGoMod(input, "/tmp/myapp")
-	if !module.allowedTags["pro"] {
+	allowedTags := parseTags(module.tags)
+	if !allowedTags["pro"] {
 		t.Error("expected 'pro' in allowedTags")
 	}
-	if !module.allowedTags["integration"] {
+	if !allowedTags["integration"] {
 		t.Error("expected 'integration' in allowedTags")
 	}
-	if module.allowedTags["mint"] {
+	if allowedTags["mint"] {
 		t.Error("'mint' should not be in allowedTags")
 	}
 }
@@ -385,8 +386,7 @@ func TestFindPackageDirModuleReplacement(t *testing.T) {
 		replaces: map[string]Replacement{
 			"github.com/orig/zstd": {modPath: "github.com/DataDog/zstd", version: "v1.5.5"},
 		},
-		allowedTags: make(map[string]bool),
-		GO:          GO,
+		GO: GO,
 	}
 	got, err := module.findPackageDir("github.com/orig/zstd/subpkg")
 	if err != nil {
