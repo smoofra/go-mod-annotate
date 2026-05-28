@@ -372,20 +372,19 @@ func (root Module) parsePackages(tagOK func(string) bool) (map[string]Package, e
 // findUsedModules returns the set of module paths reachable from any main
 // package, following actual package imports through non-test source files.
 // External packages are looked up in replace dirs, vendor/, or the module cache.
-func (root Module) findUsedModules(packages map[string]Package, tagOK func(string) bool) map[string]bool {
+func (root Module) findUsedModules(rootPackages map[string]Package, tagOK func(string) bool) map[string]bool {
 	usedMods := make(map[string]bool)
-	visitedPackages := make(map[string]bool)
-	parsedDirs := make(map[string]Package)
+	visited := make(map[string]bool)
 
 	var visit func(importPath string)
 	visit = func(importPath string) {
-		if visitedPackages[importPath] {
+		if visited[importPath] {
 			return
 		}
-		visitedPackages[importPath] = true
+		visited[importPath] = true
 
 		var pkg Package
-		if p, ok := packages[importPath]; ok {
+		if p, ok := rootPackages[importPath]; ok {
 			pkg = p
 		} else {
 			// External package: mark its module used, then recurse into its source.
@@ -401,12 +400,7 @@ func (root Module) findUsedModules(packages map[string]Package, tagOK func(strin
 			if err != nil {
 				log.Fatal(err)
 			}
-			if p, ok := parsedDirs[dir]; ok {
-				pkg = p
-			} else {
-				pkg = parsePackage(dir, tagOK)
-				parsedDirs[dir] = pkg
-			}
+			pkg = parsePackage(dir, tagOK)
 		}
 
 		for _, imp := range pkg.imports {
@@ -414,7 +408,7 @@ func (root Module) findUsedModules(packages map[string]Package, tagOK func(strin
 		}
 	}
 
-	for importPath, pkg := range packages {
+	for importPath, pkg := range rootPackages {
 		if pkg.isMain {
 			visit(importPath)
 		}
